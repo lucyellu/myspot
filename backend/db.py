@@ -3,7 +3,7 @@ from pathlib import Path
 from contextlib import contextmanager
 from .config import DB_PATH
 
-SCHEMA_VERSION = 6  # 5 was stamped by an old experiment that never shipped; skip past it
+SCHEMA_VERSION = 7
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS songs (
     suno_model TEXT,
     suno_style TEXT,
     suno_video_url TEXT,
+    youtube_url TEXT,
+    youtube_id TEXT,
     mfcc TEXT,
     liked INTEGER NOT NULL DEFAULT 0,
     indexed_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -329,6 +331,14 @@ def init_db() -> sqlite3.Connection:
         # still NOT NULL. The migration checks the actual column state
         # itself and is a no-op once applied.
         _migrate_v4_video_only_songs(conn)
+        for col, typ in [
+            ("youtube_url", "TEXT"),
+            ("youtube_id",  "TEXT"),
+        ]:
+            try:
+                conn.execute(f"ALTER TABLE songs ADD COLUMN {col} {typ}")
+            except Exception:
+                pass
         if stored < SCHEMA_VERSION:
             conn.execute(
                 "UPDATE meta SET value=? WHERE key='schema_version'",

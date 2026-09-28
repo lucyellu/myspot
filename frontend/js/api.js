@@ -316,6 +316,39 @@ export const api = {
   reindex: () => req("/api/reindex", { method: "POST" }),
   reindexStatus: () => req("/api/reindex/status"),
   fingerprintAll: () => req("/api/fingerprint-all", { method: "POST" }),
+  youtubeStatus: () => req("/api/youtube/status"),
+  youtubeAuthUrl: (port = 7777) => req(`/api/youtube/auth/url?port=${port}`),
+  youtubeAuthCode: (code, redirectUri = null) =>
+    req("/api/youtube/auth/code", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code, redirect_uri: redirectUri }),
+    }),
+  youtubeOpenStudio: ({ song_id = null, video_path = null } = {}) =>
+    req("/api/youtube/open-studio", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ song_id, video_path }),
+    }),
+  youtubeUpload: ({ song_id, video_path = null, title = null, description = null, tags = null, privacy = "unlisted", made_for_kids = false } = {}) =>
+    req("/api/youtube/upload", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ song_id, video_path, title, description, tags, privacy, made_for_kids }),
+    }),
+  youtubeJobStatus: (jobId) => req(`/api/youtube/jobs/${encodeURIComponent(jobId)}`),
+  updateSongYoutube: (songId, { youtube_url = "", youtube_id = "" } = {}) =>
+    req(`/api/songs/${songId}/youtube`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ youtube_url, youtube_id }),
+    }),
+  saveYoutubeSecrets: (secretsJson) =>
+    req("/api/youtube/save-secrets", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ secrets_json: secretsJson }),
+    }),
 };
 
 export const mediaUrl = {
