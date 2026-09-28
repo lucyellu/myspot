@@ -363,7 +363,7 @@ def list_songs(
     playlist_id: int | None = None,
     limit: int = Query(60, ge=1, le=500),
     offset: int = Query(0, ge=0),
-    sort: str = Query("recent", regex="^(recent|title|version|popular|liked|gens|recent_played|playlist_order)$"),
+    sort: str = Query("recent", regex="^(recent|title|version|popular|liked|gens|recent_played|playlist_order|random|oldest|least_played)$"),
     dir: str = Query("desc", regex="^(asc|desc)$"),
 ):
     if hasattr(sort, "default"): sort = sort.default
@@ -410,14 +410,17 @@ def list_songs(
     order = {
         # Sort by when Suno actually made the track. s.id is only insertion
         # order, so a re-index reshuffles "recent" into meaningless order.
-        "recent":       f"s.suno_date {D} NULLS LAST, s.id {D}",
-        "title":        f"s.base_title {D}, s.version {D}",
-        "version":      f"s.version {D}, s.id {D}",
-        "popular":      f"s.suno_play_count {D} NULLS LAST, s.id {D}",
-        "liked":        f"s.suno_upvote_count {D} NULLS LAST, s.id {D}",
-        "gens":         f"gens_count {D}, s.id {D}",
-        "recent_played": f"last_played_at {D} NULLS LAST, s.id {D}",
+        "recent":         f"s.suno_date {D} NULLS LAST, s.id {D}",
+        "title":          f"s.base_title {D}, s.version {D}",
+        "version":        f"s.version {D}, s.id {D}",
+        "popular":        f"s.suno_play_count {D} NULLS LAST, s.id {D}",
+        "liked":          f"s.suno_upvote_count {D} NULLS LAST, s.id {D}",
+        "gens":           f"gens_count {D}, s.id {D}",
+        "recent_played":  f"last_played_at {D} NULLS LAST, s.id {D}",
         "playlist_order": f"COALESCE((SELECT ps.idx FROM playlist_songs ps WHERE ps.playlist_id = {p_id_int} AND ps.song_id = s.id), 999999) {A}, s.id {D}",
+        "random":         "RANDOM()",
+        "oldest":         f"s.suno_date {A} NULLS LAST, s.id {A}",
+        "least_played":   f"COALESCE(s.suno_play_count, 0) {A}, s.id {A}",
     }[sort]
 
     sql = f"""
@@ -751,6 +754,7 @@ def get_song(song_id: int):
                   s.wav_path, s.mid_path, s.suno_date, s.indexed_at, s.liked,
                   s.suno_play_count, s.suno_upvote_count, s.suno_is_liked,
                   s.suno_model, s.suno_style, s.suno_video_url,
+                  s.youtube_url, s.youtube_id,
                   (SELECT COUNT(*) FROM play_history ph WHERE ph.song_id = s.id) AS play_count,
                   (SELECT MAX(played_at) FROM play_history ph WHERE ph.song_id = s.id) AS last_played_at
            FROM songs s WHERE s.id = ?""",
@@ -3008,6 +3012,324 @@ def live_radio():
 @app.api_route("/stream", methods=["GET", "HEAD"])
 def live_stream_redirect():
     return RedirectResponse(url="/api/radio/stream.mp3")
+
+
+# ----------------------------- YouTube Integration -----------------------------
+import uuid
+from . import youtube_uploader
+
+YOUTUBE_UPLOAD_JOBS: dict[str, dict] = {}
+
+
+def _resolve_song_video(song_id: int) -> tuple[Path | None, dict]:
+    song = _conn.execute("SELECT * FROM songs WHERE id=?", (song_id,)).fetchone()
+    if not song:
+        raise HTTPException(404, "Song not found")
+    s = dict(song)
+
+    # 1. Existing video on song row
+    if s.get("video_path") and Path(s["video_path"]).exists():
+        return Path(s["video_path"]), s
+
+    # 2. Rendered exports
+    slide_out = EXPORTS_DIR / f"song_{song_id}.mp4"
+    if slide_out.exists():
+        return slide_out, s
+    lyric_out = EXPORTS_DIR / f"song_{song_id}_lyrics.mp4"
+    if lyric_out.exists():
+        return lyric_out, s
+
+    # 3. Completed video gen
+    gen = _conn.execute(
+        """SELECT file_path FROM gens
+           WHERE song_id=? AND kind='video' AND status='completed' AND file_path IS NOT NULL
+           ORDER BY id DESC LIMIT 1""",
+        (song_id,),
+    ).fetchone()
+    if gen and gen["file_path"] and Path(gen["file_path"]).exists():
+        return Path(gen["file_path"]), s
+
+    # 4. If only audio exists and ffmpeg is installed, auto-render a slideshow video
+    if s.get("mp3_path") and Path(s["mp3_path"]).exists() and have_ffmpeg():
+        try:
+            export_song(song_id)
+            if slide_out.exists():
+                return slide_out, s
+        except Exception:
+            pass
+
+    return None, s
+
+
+def _build_song_youtube_metadata(s: dict) -> dict:
+    account_name = s.get("account") or "myspot"
+    title = f"{s.get('title', 'Untitled')} — {account_name}"
+    if s.get("bpm"):
+        title += f" [{s['bpm']} BPM]"
+
+    desc_lines = [
+        f"{s.get('title', 'Untitled')}",
+        f"Artist / Channel: {account_name}",
+    ]
+    if s.get("genre"):
+        desc_lines.append(f"Style / Genre: {s['genre']}")
+    if s.get("bpm"):
+        desc_lines.append(f"Tempo: {s['bpm']} BPM")
+    if s.get("suno_id"):
+        desc_lines.append(f"\nListen on Suno: https://suno.com/song/{s['suno_id']}")
+
+    lyric_rows = _conn.execute(
+        "SELECT text, section FROM lyric_lines WHERE song_id=? ORDER BY idx",
+        (s["id"],),
+    ).fetchall()
+    if lyric_rows:
+        desc_lines.append("\n--- Lyrics ---")
+        curr_sec = None
+        for lr in lyric_rows:
+            if lr["section"] and lr["section"] != curr_sec:
+                curr_sec = lr["section"]
+                desc_lines.append(f"\n[{curr_sec}]")
+            desc_lines.append(lr["text"])
+
+    desc_lines.append("\n\nManaged with myspot.")
+    desc = "\n".join(desc_lines)
+
+    tags = ["myspot", "suno", "aimusic", account_name]
+    if s.get("genre"):
+        tags.extend([g.strip() for g in s["genre"].split(",") if g.strip()])
+
+    return {
+        "title": title[:100],
+        "description": desc[:5000],
+        "tags": [t for t in tags if t][:50],
+    }
+
+
+@app.get("/api/youtube/status")
+def api_youtube_status():
+    return youtube_uploader.get_youtube_status()
+
+
+@app.get("/api/youtube/auth/url")
+def api_youtube_auth_url(port: int = PORT):
+    try:
+        redirect_uri = f"http://localhost:{port}/api/youtube/auth/callback"
+        auth_url, state = youtube_uploader.get_authorization_url(redirect_uri=redirect_uri)
+        return {"auth_url": auth_url, "redirect_uri": redirect_uri, "state": state}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/api/youtube/auth/callback")
+def api_youtube_auth_callback(
+    code: str = Query(None),
+    state: str = Query(None),
+    error: str = Query(None),
+):
+    if error:
+        return Response(
+            content=f"<!DOCTYPE html><html><body style='font-family:sans-serif;padding:30px;background:#141414;color:#ff6666;'><h3>YouTube Authorization Cancelled or Denied</h3><p>{error}</p><button onclick='window.close()'>Close</button></body></html>",
+            media_type="text/html",
+            status_code=400,
+        )
+    if not code:
+        return Response(
+            content="<!DOCTYPE html><html><body style='font-family:sans-serif;padding:30px;background:#141414;color:#ff6666;'><h3>No Authorization Code Received</h3><button onclick='window.close()'>Close</button></body></html>",
+            media_type="text/html",
+            status_code=400,
+        )
+    try:
+        redirect_uri = f"http://localhost:{PORT}/api/youtube/auth/callback"
+        youtube_uploader.save_credentials_from_code(code, redirect_uri=redirect_uri, state=state)
+        return Response(
+            content="""<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>YouTube Connected</title></head>
+<body style="font-family:sans-serif;text-align:center;padding:50px;background:#141414;color:#f0f0f0;">
+  <h2>🎉 YouTube Account Connected!</h2>
+  <p>Your YouTube channel is successfully linked. You can close this window now.</p>
+  <script>
+    if (window.opener) { window.opener.postMessage({ type: "youtube_connected" }, "*"); }
+    setTimeout(() => window.close(), 1800);
+  </script>
+</body>
+</html>""",
+            media_type="text/html",
+        )
+    except Exception as e:
+        return Response(
+            content=f"<!DOCTYPE html><html><body style='font-family:sans-serif;padding:30px;background:#141414;color:#ff6666;'><h3>Error connecting YouTube</h3><p>{e}</p><button onclick='window.close()'>Close</button></body></html>",
+            media_type="text/html",
+            status_code=400,
+        )
+
+
+@app.post("/api/youtube/auth/code")
+def api_youtube_auth_code(payload: dict = Body(...)):
+    code = payload.get("code")
+    state = payload.get("state")
+    redirect_uri = payload.get("redirect_uri") or f"http://localhost:{PORT}/api/youtube/auth/callback"
+    if not code:
+        raise HTTPException(400, "Missing auth code")
+    try:
+        youtube_uploader.save_credentials_from_code(code, redirect_uri=redirect_uri, state=state)
+        return {"status": "ok", "status_info": youtube_uploader.get_youtube_status()}
+    except Exception as e:
+        raise HTTPException(400, detail=str(e))
+
+
+@app.post("/api/youtube/open-studio")
+def api_youtube_open_studio(payload: dict = Body(...)):
+    song_id = payload.get("song_id")
+    video_path = payload.get("video_path")
+    v_path = None
+    s = None
+    if song_id:
+        v_path, s = _resolve_song_video(int(song_id))
+    elif video_path:
+        v_path = Path(video_path)
+
+    revealed = False
+    if v_path and v_path.exists():
+        revealed = youtube_uploader.reveal_in_windows_explorer(v_path)
+    opened = youtube_uploader.open_youtube_studio_upload()
+
+    meta = _build_song_youtube_metadata(s) if s else {}
+    return {
+        "status": "ok",
+        "revealed": revealed,
+        "opened": opened,
+        "video_path": str(v_path) if v_path else None,
+        "filename": v_path.name if v_path else None,
+        "metadata": meta,
+    }
+
+
+@app.post("/api/youtube/upload")
+async def api_youtube_upload(payload: dict = Body(...)):
+    song_id = payload.get("song_id")
+    if not song_id:
+        raise HTTPException(400, "song_id is required")
+
+    status_info = youtube_uploader.get_youtube_status()
+    if not status_info.get("authenticated"):
+        raise HTTPException(
+            401,
+            "YouTube is not authenticated. Please connect your channel first or use 1-Click Studio upload.",
+        )
+
+    v_path, s = _resolve_song_video(int(song_id))
+    if payload.get("video_path"):
+        v_path = Path(payload["video_path"])
+
+    if not v_path or not v_path.exists():
+        raise HTTPException(
+            400,
+            "No video file found for this song. Please render a slideshow or lyric video export first, or use Studio upload.",
+        )
+
+    meta = _build_song_youtube_metadata(s)
+    title = payload.get("title") or meta["title"]
+    desc = payload.get("description") or meta["description"]
+    tags = payload.get("tags") or meta["tags"]
+    privacy = payload.get("privacy", "unlisted")
+    made_for_kids = bool(payload.get("made_for_kids", False))
+
+    job_id = f"yt_{uuid.uuid4().hex[:8]}"
+    YOUTUBE_UPLOAD_JOBS[job_id] = {
+        "id": job_id,
+        "song_id": song_id,
+        "title": title,
+        "video_path": str(v_path),
+        "status": "queued",
+        "progress": 0.0,
+        "stage": "Queued for YouTube upload...",
+        "video_id": None,
+        "video_url": None,
+    }
+
+    async def _upload_worker():
+        job = YOUTUBE_UPLOAD_JOBS[job_id]
+        job["status"] = "uploading"
+        job["stage"] = "Connecting to YouTube API..."
+        job["progress"] = 0.05
+
+        def _cb(pct, stage_text):
+            job["progress"] = round(pct, 3)
+            job["stage"] = stage_text
+
+        try:
+            res = await asyncio.to_thread(
+                youtube_uploader.upload_video_to_youtube,
+                video_path=v_path,
+                title=title,
+                description=desc,
+                tags=tags,
+                privacy_status=privacy,
+                made_for_kids=made_for_kids,
+                progress_callback=_cb,
+            )
+            job["status"] = "completed"
+            job["progress"] = 1.0
+            job["stage"] = "Upload complete!"
+            job["video_id"] = res["video_id"]
+            job["video_url"] = res["url"]
+
+            with _db_lock:
+                _conn.execute(
+                    "UPDATE songs SET youtube_url = ?, youtube_id = ? WHERE id = ?",
+                    (res["url"], res["video_id"], song_id),
+                )
+        except Exception as e:
+            job["status"] = "error"
+            job["error"] = str(e)
+            job["stage"] = f"Error: {e}"
+
+    asyncio.create_task(_upload_worker())
+    return {"job_id": job_id, "status": "queued"}
+
+
+@app.get("/api/youtube/jobs/{job_id}")
+def api_youtube_job_status(job_id: str):
+    if job_id not in YOUTUBE_UPLOAD_JOBS:
+        raise HTTPException(404, "Upload job not found")
+    return YOUTUBE_UPLOAD_JOBS[job_id]
+
+
+@app.put("/api/songs/{song_id}/youtube")
+def api_update_song_youtube(song_id: int, payload: dict = Body(...)):
+    youtube_url = (payload.get("youtube_url") or "").strip()
+    youtube_id = (payload.get("youtube_id") or "").strip()
+
+    if youtube_url:
+        m = re.search(r"(?:v=|youtu\.be/|shorts/)([a-zA-Z0-9_-]{11})", youtube_url)
+        if m:
+            youtube_id = m.group(1)
+            if not youtube_url.startswith("http"):
+                youtube_url = f"https://youtu.be/{youtube_id}"
+    elif not youtube_url and not youtube_id:
+        youtube_url = None
+        youtube_id = None
+
+    with _db_lock:
+        _conn.execute(
+            "UPDATE songs SET youtube_url = ?, youtube_id = ? WHERE id = ?",
+            (youtube_url, youtube_id, song_id),
+        )
+
+    return {"ok": True, "song_id": song_id, "youtube_url": youtube_url, "youtube_id": youtube_id}
+
+
+@app.post("/api/youtube/save-secrets")
+def api_youtube_save_secrets(payload: dict = Body(...)):
+    raw = payload.get("secrets_json")
+    if not raw:
+        raise HTTPException(400, "Missing secrets_json")
+    try:
+        p = youtube_uploader.save_client_secrets_json(raw)
+        return {"status": "ok", "saved_to": str(p), "status_info": youtube_uploader.get_youtube_status()}
+    except Exception as e:
+        raise HTTPException(400, detail=str(e))
 
 
 

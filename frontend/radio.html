@@ -373,12 +373,12 @@
     max-height: 0;
     overflow-y: auto;
     transition: max-height 0.25s ease-out, margin 0.25s;
-    background: rgba(0, 0, 0, 0.25);
+    background: rgba(0, 0, 0, 0.35);
     border-radius: 12px;
     margin-bottom: 0;
   }
   .rundown-drawer.open {
-    max-height: 200px;
+    max-height: 280px;
     margin-bottom: 12px;
     border: 1px solid var(--card-border);
     padding: 6px;
@@ -386,25 +386,72 @@
   .rundown-item {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    padding: 6px 10px;
+    gap: 8px;
+    padding: 6px 8px;
     border-radius: 8px;
     font-size: 12px;
     color: var(--muted);
     cursor: pointer;
     transition: background 0.12s, color 0.12s;
   }
-  .rundown-item:hover { background: rgba(255, 255, 255, 0.06); color: var(--text); }
+  .rundown-item:hover { background: rgba(255, 255, 255, 0.08); color: var(--text); }
   .rundown-item.active {
-    background: rgba(159, 255, 82, 0.12);
+    background: rgba(159, 255, 82, 0.15);
     color: var(--accent);
     font-weight: 600;
+  }
+  .rundown-item.aired {
+    opacity: 0.8;
+  }
+  .rundown-timecode {
+    font-family: 'VT323', monospace;
+    font-size: 14px;
+    letter-spacing: 0.5px;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid var(--card-border);
+    padding: 1px 5px;
+    border-radius: 4px;
+    color: var(--muted);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .rundown-item.active .rundown-timecode {
+    background: var(--accent);
+    color: #0b0f0e;
+    font-weight: 700;
   }
   .rundown-item-title {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    margin-right: 8px;
+    flex: 1;
+    min-width: 0;
+  }
+  .rundown-status-pill {
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.5px;
+    padding: 2px 5px;
+    border-radius: 4px;
+    text-transform: uppercase;
+    flex-shrink: 0;
+  }
+  .rundown-status-pill.active {
+    background: var(--accent);
+    color: #0b0f0e;
+  }
+  .rundown-status-pill.aired {
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--muted);
+  }
+  .rundown-status-pill.upcoming {
+    background: rgba(255, 255, 255, 0.04);
+    color: rgba(255, 255, 255, 0.35);
+  }
+  .rundown-dur {
+    font-size: 11px;
+    opacity: 0.7;
+    flex-shrink: 0;
   }
 
   .footer-links {
@@ -520,8 +567,8 @@
   </div>
 </main>
 
-<audio id="station-audio" preload="auto"></audio>
-<audio id="voice-audio" preload="auto"></audio>
+<audio id="station-audio" preload="auto" crossorigin="anonymous"></audio>
+<audio id="voice-audio" preload="auto" crossorigin="anonymous"></audio>
 
 <div class="status-toast" id="toast"></div>
 
@@ -637,26 +684,39 @@
     rundownCount.textContent = `(${songCount})`;
 
     showSegments.forEach((seg, idx) => {
+      const dur = seg.duration || seg.song?.duration || 180;
       const item = document.createElement("div");
-      item.className = `rundown-item ${idx === currentIdx ? "active" : ""}`;
+      const isCurrent = idx === currentIdx;
+      const isPast = idx < currentIdx;
+      const statusClass = isCurrent ? "active" : (isPast ? "aired" : "upcoming");
+      item.className = `rundown-item ${statusClass}`;
+      
+      const timeSpan = document.createElement("span");
+      timeSpan.className = "rundown-timecode";
+      timeSpan.textContent = seg.air_time || "--:--";
+      timeSpan.title = `${statusClass.toUpperCase()} at ${seg.air_time || ""}`;
       
       const titleSpan = document.createElement("span");
       titleSpan.className = "rundown-item-title";
       const icon = seg.type === "talk" ? "🎙 " : "♫ ";
       titleSpan.textContent = `${icon}${seg.title || "Untitled"}`;
+
+      const statusBadge = document.createElement("span");
+      statusBadge.className = `rundown-status-pill ${statusClass}`;
+      statusBadge.textContent = isCurrent ? "ON AIR" : (isPast ? "AIRED" : "LATER");
       
       const durSpan = document.createElement("span");
-      durSpan.style.opacity = "0.7";
-      const mins = Math.floor((seg.duration || 180) / 60);
-      const secs = Math.floor((seg.duration || 180) % 60);
+      durSpan.className = "rundown-dur";
+      const mins = Math.floor(dur / 60);
+      const secs = Math.floor(dur % 60);
       durSpan.textContent = `${mins}:${secs < 10 ? "0" : ""}${secs}`;
 
-      item.append(titleSpan, durSpan);
+      item.append(timeSpan, titleSpan, statusBadge, durSpan);
       item.onclick = (e) => {
         e.stopPropagation();
         loadSegment(idx, 0);
         if (!isPlaying) togglePlay();
-        toast(`Playing: ${seg.title}`);
+        toast(`Playing: [${seg.air_time || ""}] ${seg.title}`);
       };
       rundownList.append(item);
     });
@@ -724,6 +784,26 @@
     });
   }
 
+  let speechSafetyTimer = null;
+  function clearSafetyTimer() {
+    if (speechSafetyTimer) {
+      clearTimeout(speechSafetyTimer);
+      speechSafetyTimer = null;
+    }
+  }
+
+  let audioUnlocked = false;
+  function ensureAudioUnlocked() {
+    if (audioUnlocked) return;
+    try {
+      const p1 = audio.play();
+      if (p1 && p1.catch) p1.catch(() => {});
+      const p2 = voice.play();
+      if (p2 && p2.catch) p2.catch(() => {});
+    } catch (_) {}
+    audioUnlocked = true;
+  }
+
   async function loadSegment(idx, offset = 0, customBadgeText = null) {
     if (!showSegments.length || idx >= showSegments.length) {
       await syncLiveStation();
@@ -737,9 +817,10 @@
       item.classList.toggle("active", i === idx);
     });
 
-    // Stop currently playing voice
+    clearSafetyTimer();
     voice.pause();
     voice.removeAttribute("src");
+    if ("speechSynthesis" in window) window.speechSynthesis.cancel();
 
     if (seg.type === "talk") {
       audio.pause();
@@ -751,19 +832,44 @@
 
       updateMediaSession(seg.title, `Host (${seg.host || "myspot"})`, null);
 
+      const onVoiceDone = () => {
+        clearSafetyTimer();
+        advanceNext();
+      };
+      voice.onended = onVoiceDone;
+      voice.onerror = () => {
+        console.warn("Voice clip failed, advancing to song...");
+        onVoiceDone();
+      };
+
+      // Maximum 6-second timeout so speech/voice glitches never freeze playback
+      const safetyMs = Math.min(6000, ((seg.duration || 6) + 1) * 1000);
+      speechSafetyTimer = setTimeout(onVoiceDone, safetyMs);
+
       if (seg.audio_url) {
         voice.src = BASE + seg.audio_url;
         if (isPlaying) {
-          try { await voice.play(); } catch (_) {}
+          voice.play().catch(() => {
+            console.warn("Voice play failed, advancing...");
+            onVoiceDone();
+          });
         }
       } else {
         if (isPlaying && "speechSynthesis" in window) {
-          const u = new SpeechSynthesisUtterance(seg.text);
-          u.onend = advanceNext;
-          window.speechSynthesis.speak(u);
+          try {
+            const u = new SpeechSynthesisUtterance(seg.text);
+            u.onend = onVoiceDone;
+            u.onerror = onVoiceDone;
+            window.speechSynthesis.speak(u);
+          } catch (_) {
+            onVoiceDone();
+          }
+        } else {
+          setTimeout(onVoiceDone, 1500);
         }
       }
     } else if (seg.type === "song") {
+      clearSafetyTimer();
       const song = seg.song || {};
       trackTitle.textContent = song.title || seg.title || "myspot Song";
       trackArtist.textContent = song.account ? song.account.replace(/^sunosync_?/, "") : "myspot Radio";
@@ -801,7 +907,7 @@
       }
 
       if (isPlaying) {
-        try { await audio.play(); } catch (_) {}
+        audio.play().catch(err => console.warn("Audio play warning:", err));
       }
     }
   }
@@ -815,7 +921,6 @@
   }
 
   audio.onended = advanceNext;
-  voice.onended = advanceNext;
 
   function updateMediaSession(title, artist, artworkUrl) {
     if ("mediaSession" in navigator) {
@@ -837,6 +942,7 @@
   async function togglePlay() {
     if (isPlaying) {
       isPlaying = false;
+      clearSafetyTimer();
       audio.pause();
       voice.pause();
       if ("speechSynthesis" in window) window.speechSynthesis.cancel();
@@ -849,6 +955,9 @@
       playBtn.classList.remove("ready-pulse");
       eqWrap.classList.add("playing");
 
+      // Synchronously unlock audio context on initial user click
+      ensureAudioUnlocked();
+
       const seg = showSegments[currentIdx];
       try {
         if (seg?.type === "talk" && voice.src) {
@@ -856,9 +965,10 @@
         } else if (seg?.type === "song" && audio.src) {
           await audio.play();
         } else {
-          // If no track loaded yet, start audio element and sync
-          if (audio.src) audio.play();
+          if (audio.src) audio.play().catch(() => {});
+          playBtn.textContent = "⏳";
           await syncLiveStation();
+          playBtn.textContent = "⏸";
           if (showSegments[currentIdx]?.type === "song") await audio.play();
         }
       } catch (err) {

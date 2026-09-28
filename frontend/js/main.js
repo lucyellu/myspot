@@ -34,12 +34,12 @@ async function loadChannels() {
         sunoLink = `<a class="channel-suno-link" href="https://suno.com/@${c.suno_handle}" target="_blank" title="Open Suno profile @${c.suno_handle}" onclick="event.stopPropagation()">↗</a>`;
       }
 
-      let avatarHtml = `<span class="channel-dot" style="background:${color}"></span>`;
+      let avatarHtml = "";
       if (c.avatar_url) {
-        avatarHtml = `<img class="channel-avatar" src="${c.avatar_url}" alt="" loading="lazy" onerror="this.outerHTML='<span class=\\'channel-dot\\' style=\\'background:${color}\\'></span>'" />`;
+        avatarHtml = `<img class="channel-avatar" src="${c.avatar_url}" alt="" loading="lazy" onerror="this.remove()" />`;
       }
 
-      a.innerHTML = `${avatarHtml}<span class="channel-label" title="${c.account}">${label}</span><button type="button" class="channel-rename-btn" title="Rename channel" aria-label="Rename channel">✎</button>${sunoLink}<span class="count">${c.song_count.toLocaleString()}</span>`;
+      a.innerHTML = `<span class="channel-dot" style="background:${color}"></span>${avatarHtml}<span class="channel-label" title="${c.account}">${label}</span><button type="button" class="channel-rename-btn" title="Rename channel" aria-label="Rename channel">✎</button>${sunoLink}<span class="count">${c.song_count.toLocaleString()}</span>`;
 
       const startRename = () => {
         const labelEl = a.querySelector(".channel-label");

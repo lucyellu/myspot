@@ -1,5 +1,6 @@
 import json
 import logging
+import random
 from datetime import datetime, date, timedelta, time
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -48,7 +49,7 @@ DAYPARTS = {
         "host": "comedy-story-editor",
         "mood": "party",
         "format": "freeform",
-        "intro_tag": "Afternoon Rush: full volume, high tempo, dream sponsors, and favorite bangers.",
+        "intro_tag": "Afternoon Rush: full volume, high tempo, deep cuts, and favorite bangers.",
         "keywords": ["pop", "electronic", "synth", "rap", "hip hop", "trap", "loud"],
     },
     "evening": {
@@ -291,35 +292,74 @@ def _choose_songs_for_daypart(conn, d: date, daypart: str, target_seconds: int =
     dp = DAYPARTS.get(daypart, DAYPARTS["morning"])
     keywords = [k.lower() for k in dp.get("keywords", [])]
 
+    # Pull from the entire library so forgotten tracks, older archive cuts, and unlistened songs are accessible
     all_rows = conn.execute(
         """SELECT id, title, account, genre, bpm, duration, jpg_path, mp3_path,
                   COALESCE(suno_play_count, 0) AS plays, COALESCE(liked, 0) AS is_liked,
                   suno_style, prompt
            FROM songs
-           WHERE mp3_path IS NOT NULL
-           ORDER BY is_liked DESC, plays DESC, id DESC
-           LIMIT 1200"""
+           WHERE mp3_path IS NOT NULL"""
     ).fetchall()
     if not all_rows:
         return []
 
+    # Deterministic pseudo-randomness based on date and daypart:
+    # Synchronizes all concurrent listeners while guaranteeing every day & daypart explores a fresh deep-vault cut
+    seed_str = f"{d.isoformat()}-{daypart}-myspot-deep-vault-v1"
+    rng = random.Random(seed_str)
+
+    all_ids = sorted(r["id"] for r in all_rows)
+    median_id = all_ids[len(all_ids) // 2] if all_ids else 0
+
     matched = []
-    rest = []
+    unplayed_rare = []
+    older_vault = []
+    wildcards = []
+
     for row in all_rows:
         desc = f"{row['suno_style'] or ''} {row['prompt'] or ''} {row['genre'] or ''}".lower()
-        if any(kw in desc for kw in keywords):
-            matched.append(row)
-        else:
-            rest.append(row)
+        is_keyword = any(kw in desc for kw in keywords)
+        is_rare = row["plays"] <= 1
+        is_old = row["id"] < median_id
 
-    pool = (matched + rest) if len(matched) >= 12 else all_rows
-    seed_str = f"{d.isoformat()}-{daypart}"
-    offset = sum(ord(ch) for ch in seed_str) % len(pool)
-    rotated = pool[offset:] + pool[:offset]
+        if is_keyword:
+            matched.append(row)
+        elif is_rare:
+            unplayed_rare.append(row)
+        elif is_old:
+            older_vault.append(row)
+        else:
+            wildcards.append(row)
+
+    rng.shuffle(matched)
+    rng.shuffle(unplayed_rare)
+    rng.shuffle(older_vault)
+    rng.shuffle(wildcards)
+
+    # Interweave to ensure healthy proportions of vibe matches, unplayed gems, older vault tracks, and wildcards
+    pool = []
+    max_len = max(len(matched), len(unplayed_rare), len(older_vault), len(wildcards), 1)
+    for i in range(max_len):
+        if i < len(matched):
+            pool.append(matched[i])
+        if i < len(unplayed_rare):
+            pool.append(unplayed_rare[i])
+        if i < len(older_vault):
+            pool.append(older_vault[i])
+        if i < len(wildcards):
+            pool.append(wildcards[i])
+
+    if not pool:
+        pool = list(all_rows)
+        rng.shuffle(pool)
 
     picks = []
     total = 0
-    for row in rotated:
+    used_ids = set()
+    for row in pool:
+        if row["id"] in used_ids:
+            continue
+        used_ids.add(row["id"])
         song = compact_song(row)
         picks.append(song)
         total += song.get("duration") or 180
@@ -366,54 +406,51 @@ def _build_daypart_segments(
         f"You're tuned to myspot FM in {place}. It is {start_clock} on {date_spoken}, opening up the {label} broadcast. The weather desk reports {temp_c} degrees Celsius with {wx_summary}. {dp['intro_tag']}",
         host=host,
     )
+    first_talk["air_time"] = start_clock
+    first_talk["start_seconds"] = 0
+    first_talk["end_seconds"] = first_talk["duration"]
+    first_talk["air_iso"] = block_start_dt.isoformat()
     segments = [first_talk]
     elapsed_seconds = first_talk["duration"]
 
     for idx, song in enumerate(songs):
         song_dur = song.get("duration") or 180
+        song_start_dt = block_start_dt + timedelta(seconds=elapsed_seconds)
+        song_clock = format_12h_time(song_start_dt)
         segments.append({
             "type": "song",
             "title": song.get("title") or "Untitled",
             "song": song,
             "duration": song_dur,
+            "air_time": song_clock,
+            "start_seconds": elapsed_seconds,
+            "end_seconds": elapsed_seconds + song_dur,
+            "air_iso": song_start_dt.isoformat(),
         })
         elapsed_seconds += song_dur
 
         current_time = block_start_dt + timedelta(seconds=elapsed_seconds)
         current_clock = format_12h_time(current_time)
 
+        talk = None
         if idx == 0:
             talk = _talk(
                 "First Up",
                 f"That was {song.get('title')}. Setting the tone for this {label} session on myspot in {place}. Up next, we keep the signal moving.",
                 host=host,
             )
-            segments.append(talk)
-            elapsed_seconds += talk["duration"]
         elif idx == 3:
             talk = _talk(
                 "Weather & Time Desk",
                 f"Checking the {place} weather desk at {current_clock} on {date_spoken}: outside it is currently {temp_c} degrees Celsius with {wx_summary}. That was {song.get('title')}. More commercial-free music from the vault coming right up.",
                 host=host,
             )
-            segments.append(talk)
-            elapsed_seconds += talk["duration"]
-        elif idx == 7:
-            talk = _talk(
-                "Dream Sponsor",
-                f"Today's imaginary sponsor for the {label} in {place} is a local pour-over coffee counter and vintage synth shop: quiet morning light, fresh beans, and always tuned to the right frequency.",
-                host=host,
-            )
-            segments.append(talk)
-            elapsed_seconds += talk["duration"]
         elif idx == 12:
             talk = _talk(
                 "Broadcast Checkpoint",
                 f"Still inside myspot {label} on this {date_spoken}. The time is {current_clock} in {place}, sitting at {temp_c} degrees Celsius under {wx_summary}. Let's get right back into the songs.",
                 host=host,
             )
-            segments.append(talk)
-            elapsed_seconds += talk["duration"]
         elif idx > 0 and idx < len(songs) - 1 and idx % 6 == 0:
             if (idx // 6) % 2 == 1:
                 talk = _talk(
@@ -427,16 +464,27 @@ def _build_daypart_segments(
                     f"This is myspot 24/7 radio on {date_spoken}. The clock shows {current_clock} here in {place}. Handcrafted curation, zero filler.",
                     host=host,
                 )
+
+        if talk is not None:
+            talk["air_time"] = current_clock
+            talk["start_seconds"] = elapsed_seconds
+            talk["end_seconds"] = elapsed_seconds + talk["duration"]
+            talk["air_iso"] = current_time.isoformat()
             segments.append(talk)
             elapsed_seconds += talk["duration"]
 
     end_time = block_start_dt + timedelta(seconds=elapsed_seconds)
     end_clock = format_12h_time(end_time)
-    segments.append(_talk(
+    signoff = _talk(
         "Daypart Signoff",
         f"That wraps this stretch of {label} for {date_spoken} in {place}. The time is {end_clock}, with the weather desk holding at {temp_c} degrees Celsius. Stay tuned as myspot automatically rolls into the next broadcast block.",
         host=host,
-    ))
+    )
+    signoff["air_time"] = end_clock
+    signoff["start_seconds"] = elapsed_seconds
+    signoff["end_seconds"] = elapsed_seconds + signoff["duration"]
+    signoff["air_iso"] = end_time.isoformat()
+    segments.append(signoff)
     return segments
 
 
@@ -522,7 +570,7 @@ def build_daypart_show(
             "place": place,
             "host": dp["host"],
             "mood": dp["mood"],
-            "brands": "Teenage Engineering, Muji, Bandcamp, Criterion, local coffee, weird synth shops",
+            "brands": "",
             "buildZone": "America/New_York",
             "airZone": "America/Los_Angeles",
             "leadMinutes": 0,

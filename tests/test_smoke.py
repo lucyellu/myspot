@@ -286,6 +286,52 @@ def test_related_and_lyrics():
     check("bracketed cues are not dropped", len(parsed_cues) >= 1)
 
 
+def test_youtube_endpoints():
+    print("[youtube endpoints]")
+    from fastapi.testclient import TestClient
+    from backend.app import app, _conn
+
+    client = TestClient(app)
+
+    # 1. Status endpoint
+    r_status = client.get("/api/youtube/status")
+    check("youtube status returns 200", r_status.status_code == 200)
+    st = r_status.json()
+    check("status has authenticated field", "authenticated" in st)
+    check("status has has_client_secrets field", "has_client_secrets" in st)
+
+    # 2. Get an existing song from DB
+    row = _conn.execute("SELECT id FROM songs LIMIT 1").fetchone()
+    if row:
+        song_id = row["id"]
+        # Update YouTube link
+        test_url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        r_put = client.put(f"/api/songs/{song_id}/youtube", json={"youtube_url": test_url})
+        check("update youtube returns 200", r_put.status_code == 200)
+        put_data = r_put.json()
+        check("youtube_url saved", put_data.get("youtube_url") == test_url)
+        check("youtube_id extracted", put_data.get("youtube_id") == "dQw4w9WgXcQ")
+
+        # Verify get_song returns it
+        r_song = client.get(f"/api/songs/{song_id}")
+        check("get_song returns 200", r_song.status_code == 200)
+        s_data = r_song.json()
+        check("song contains youtube_url", s_data.get("youtube_url") == test_url)
+        check("song contains youtube_id", s_data.get("youtube_id") == "dQw4w9WgXcQ")
+
+        # Open studio test
+        r_studio = client.post("/api/youtube/open-studio", json={"song_id": song_id})
+        check("open studio returns 200", r_studio.status_code == 200)
+        st_data = r_studio.json()
+        check("open studio status ok", st_data.get("status") == "ok")
+        check("open studio has metadata", "metadata" in st_data)
+
+        # Clear link
+        client.put(f"/api/songs/{song_id}/youtube", json={"youtube_url": ""})
+        r_cleared = client.get(f"/api/songs/{song_id}")
+        check("cleared youtube_url is null", r_cleared.json().get("youtube_url") is None)
+
+
 def main():
     test_lyrics_parser()
     test_derivatives()
@@ -296,6 +342,7 @@ def main():
     test_channel_rename()
     test_media_endpoints()
     test_related_and_lyrics()
+    test_youtube_endpoints()
     print()
     print(f"PASSED: {PASSED}")
     print(f"FAILED: {len(FAILED)}")

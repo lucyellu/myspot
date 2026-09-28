@@ -8,7 +8,7 @@ const DEFAULTS = {
   place: "Vancouver",
   host: "pop-theory-cool-kid",
   mood: "auto",
-  brands: "Teenage Engineering, Muji, Bandcamp, Criterion, local coffee, weird synth shops",
+  brands: "",
   buildZone: "America/New_York",
   airZone: "America/Los_Angeles",
   leadMinutes: 45,
@@ -61,7 +61,7 @@ export async function renderRadio() {
   head.append(
     el("div", {},
       el("h1", {}, "AI RADIO"),
-      el("p", {}, "A host-led station for your library: music taste, weather, dream sponsors, and quick song picks.")),
+      el("p", {}, "A host-led station for your library: music taste, weather, deep vault cuts, and live broadcast flow.")),
   );
   const live = el("div", { class: "radio-live" }, "LIVE LOCAL");
   head.append(live);
@@ -135,9 +135,14 @@ export async function renderRadio() {
   let currentShowId = null;
 
   station.append(el("h2", {}, "Station"));
-  const formatSel = el("select", {});
-  SHOW_FORMATS.forEach(([id, label]) => formatSel.append(el("option", { value: id }, label)));
-  formatSel.value = p.showFormat || "morning";
+  const stationActions = el("div", { class: "radio-actions radio-primary-actions" });
+  const liveSyncBtn = el("button", { class: "btn primary", type: "button", title: "Tune in to continuous 24/7 broadcast synchronized to right now" }, "▶ 24/7 Live");
+  const daypartBtn = el("button", { class: "btn", type: "button", title: "Load current 4-hour broadcast daypart" }, "📻 Daypart");
+  const morningPresetBtn = el("button", { class: "btn", type: "button", title: "Quick 1-hour morning show" }, "Today 1H");
+  const mobileLinkBtn = el("a", { class: "btn", href: "/static/live-radio.html", target: "_blank", title: "Open standalone 24/7 Mobile / Car player URL" }, "Mobile URL ↗");
+  stationActions.append(liveSyncBtn, daypartBtn, morningPresetBtn, mobileLinkBtn);
+  station.append(stationActions);
+
   const hostSel = el("select", {});
   HOSTS.forEach(([id, label]) => hostSel.append(el("option", { value: id }, label)));
   hostSel.value = p.host;
@@ -146,6 +151,22 @@ export async function renderRadio() {
     moodSel.append(el("option", { value: m }, m.toUpperCase())));
   moodSel.value = p.mood;
   const placeInput = el("input", { value: p.place, placeholder: "Weather city" });
+  const refresh = el("button", { class: "btn", type: "button", title: "Refresh context & weather" }, "Refresh");
+  const weatherRow = el("div", { class: "radio-inline-row" }, placeInput, refresh);
+
+  station.append(
+    el("label", {}, "Host voice", hostSel),
+    el("label", {}, "Mood", moodSel),
+    el("label", {}, "Weather place", weatherRow),
+  );
+
+  const contextBox = el("div", { class: "radio-context" });
+  station.append(contextBox);
+
+  // Collapsed Broadcast & Show Builder Settings
+  const formatSel = el("select", {});
+  SHOW_FORMATS.forEach(([id, label]) => formatSel.append(el("option", { value: id }, label)));
+  formatSel.value = p.showFormat || "morning";
   const buildZoneSel = el("select", {});
   const airZoneSel = el("select", {});
   [
@@ -166,45 +187,37 @@ export async function renderRadio() {
   const showDateInput = el("input", { type: "date", value: p.showDate });
   const airTimeInput = el("input", { type: "time", value: p.airTime || "06:00" });
   const targetHoursInput = el("input", { type: "number", min: "0.25", max: "12", step: "0.25", value: String(p.targetHours) });
-  const brands = el("textarea", {}, p.brands);
   const dailyAgenda = el("textarea", { placeholder: "Optional: meetings, birthdays, plans, things the host should mention." }, p.dailyAgenda || "");
   const bookmarkNotes = el("textarea", { placeholder: "Optional: paste bookmark/export notes until X auth is wired." }, p.bookmarkNotes || "");
-  station.append(
-    el("label", {}, "Show format", formatSel),
-    el("label", {}, "Host voice", hostSel),
-    el("label", {}, "Mood", moodSel),
-    el("label", {}, "Weather", placeInput),
-    el("label", {}, "Build timezone", buildZoneSel),
-    el("label", {}, "Air timezone", airZoneSel),
-    el("label", {}, "Lead minutes", leadInput),
-    el("label", {}, "Show date", showDateInput),
-    el("label", {}, "Air time", airTimeInput),
-    el("label", {}, "Target hours", targetHoursInput),
-    el("label", {}, "Dream sponsor taste", brands),
-    el("label", {}, "Calendar / day notes", dailyAgenda),
-    el("label", {}, "Bookmark notes", bookmarkNotes),
-  );
 
-  const stationActions = el("div", { class: "radio-actions" });
-  const liveSyncBtn = el("button", { class: "btn primary", type: "button", title: "Tune in to continuous 24/7 broadcast synchronized to right now" }, "24/7 Live");
-  const daypartBtn = el("button", { class: "btn", type: "button", title: "Load current 4-hour broadcast daypart" }, "Daypart");
-  const mobileLinkBtn = el("a", { class: "btn", href: "/static/live-radio.html", target: "_blank", title: "Open standalone 24/7 Mobile / Car player URL" }, "Mobile URL ↗");
-  const morningPresetBtn = el("button", { class: "btn primary", type: "button" }, "Today 1H");
   const weekdayOneHourBtn = el("button", { class: "btn", type: "button" }, "Build Today");
   const loadBackgroundBtn = el("button", { class: "btn", type: "button" }, "Load Today");
-  const refresh = el("button", { class: "btn", type: "button" }, "Refresh Context");
   const makeShowBtn = el("button", { class: "btn", type: "button" }, "Make Show");
   const tomorrowBtn = el("button", { class: "btn", type: "button" }, "Tomorrow 1H");
   const addHourBtn = el("button", { class: "btn", type: "button" }, "Add Hour");
   const auto = el("button", { class: "btn", type: "button" }, "Auto Pick");
-  stationActions.append(liveSyncBtn, mobileLinkBtn, daypartBtn, morningPresetBtn, weekdayOneHourBtn, loadBackgroundBtn, refresh, makeShowBtn, tomorrowBtn, addHourBtn, auto);
-  station.append(stationActions);
+
+  const settingsDetails = el("details", { class: "radio-settings-details" });
+  const settingsSummary = el("summary", { class: "radio-settings-summary" }, "⚙ Broadcast & Clock Settings");
+  const settingsBody = el("div", { class: "radio-settings-body" });
+  settingsBody.append(
+    el("label", {}, "Show format", formatSel),
+    el("label", {}, "Show date", showDateInput),
+    el("label", {}, "Air time", airTimeInput),
+    el("label", {}, "Target hours", targetHoursInput),
+    el("label", {}, "Lead minutes", leadInput),
+    el("label", {}, "Build timezone", buildZoneSel),
+    el("label", {}, "Air timezone", airZoneSel),
+    el("label", {}, "Calendar / day notes", dailyAgenda),
+    el("label", {}, "Bookmark notes", bookmarkNotes),
+  );
+  const builderActions = el("div", { class: "radio-actions" });
+  builderActions.append(weekdayOneHourBtn, loadBackgroundBtn, makeShowBtn, tomorrowBtn, addHourBtn, auto);
   const connectorBox = el("div", { class: "radio-connectors" });
-  station.append(connectorBox);
-  const contextBox = el("div", { class: "radio-context" });
-  station.append(contextBox);
   const scheduleBox = el("div", { class: "radio-schedule-box" });
-  station.append(scheduleBox);
+  settingsBody.append(builderActions, scheduleBox, connectorBox);
+  settingsDetails.append(settingsSummary, settingsBody);
+  station.append(settingsDetails);
 
   now.append(el("h2", {}, "Now Playing"));
   const nowBody = el("div", { class: "radio-now-body" }, "Loading library...");
@@ -216,8 +229,7 @@ export async function renderRadio() {
   const hostActions = el("div", { class: "radio-actions" });
   const introBtn = el("button", { class: "btn", type: "button" }, "Write Intro");
   const weatherBtn = el("button", { class: "btn", type: "button" }, "Weather Break");
-  const sponsorBtn = el("button", { class: "btn", type: "button" }, "Dream Sponsor");
-  hostActions.append(introBtn, weatherBtn, sponsorBtn);
+  hostActions.append(introBtn, weatherBtn);
   host.append(hostActions);
   const historyActions = el("div", { class: "radio-history-actions" });
   const saveShowBtn = el("button", { class: "btn primary", type: "button" }, "Save Show");
@@ -241,13 +253,12 @@ export async function renderRadio() {
       showDate: showDateInput.value || localDateInputValue(new Date()),
       airTime: airTimeInput.value || "06:00",
       targetHours: Math.max(0.25, Math.min(12, Number(targetHoursInput.value) || 1)),
-      brands: brands.value,
       dailyAgenda: dailyAgenda.value,
       bookmarkNotes: bookmarkNotes.value,
     });
     savePrefs(p);
   };
-  [formatSel, hostSel, moodSel, placeInput, buildZoneSel, airZoneSel, leadInput, showDateInput, airTimeInput, targetHoursInput, brands, dailyAgenda, bookmarkNotes].forEach((node) => {
+  [formatSel, hostSel, moodSel, placeInput, buildZoneSel, airZoneSel, leadInput, showDateInput, airTimeInput, targetHoursInput, dailyAgenda, bookmarkNotes].forEach((node) => {
     node.addEventListener("input", persist);
     node.addEventListener("change", persist);
   });
@@ -268,7 +279,7 @@ export async function renderRadio() {
   }
 
   async function loadSongs() {
-    const data = await api.songs({ limit: 360, sort: "recent", dir: "desc" });
+    const data = await api.songs({ limit: 360, sort: "random" });
     songs = data.items || [];
     selected = songs[0] || null;
   }
@@ -627,20 +638,35 @@ export async function renderRadio() {
   function paintRundown() {
     clear(hostOut);
     if (!showSegments.length) {
-      hostOut.append(el("div", { class: "radio-empty-show" }, "Make Show builds a broadcast tape: host intro, songs, weather, sponsor, and back-announces."));
+      hostOut.append(el("div", { class: "radio-empty-show" }, "Make Show builds a broadcast tape: host intro, songs, weather, and back-announces."));
       return;
     }
+    let cumulativeSeconds = 0;
     showSegments.forEach((segment, idx) => {
+      const segDur = segment.duration || segment.song?.duration || estimateSpeechDuration(segment.text) || 180;
+      const statusClass = idx === currentSegmentIndex ? "active" : (idx < currentSegmentIndex ? "aired" : "upcoming");
       const row = el("article", {
-        class: "radio-rundown-row" + (idx === currentSegmentIndex ? " active" : ""),
+        class: `radio-rundown-row ${statusClass}`,
+        title: `Click to play this ${statusClass} segment`,
       });
       const play = el("button", { class: "radio-rundown-play", type: "button" }, idx === currentSegmentIndex && showPlaying ? "ON" : "PLAY");
-      play.onclick = () => playSegment(idx);
+      play.onclick = (e) => {
+        e.stopPropagation();
+        playSegment(idx);
+      };
+
+      const airTime = segment.air_time || offsetClock(p.airTime || "06:00", Math.round(cumulativeSeconds / 60));
+      const timecode = el("span", {
+        class: "radio-rundown-time",
+        title: `${statusClass.toUpperCase()} at ${airTime}`
+      }, airTime);
+
       const main = el("span", {},
         el("strong", {}, segment.title),
       );
       if (segment.type === "talk") {
         const text = el("textarea", { class: "radio-script-edit" }, segment.text);
+        text.onclick = (e) => e.stopPropagation();
         text.oninput = () => {
           segment.text = text.value;
           segment.duration = estimateSpeechDuration(segment.text);
@@ -655,13 +681,19 @@ export async function renderRadio() {
       } else {
         main.append(el("small", {}, `${fmtAccount(segment.song?.account)} · ${fmtDuration(segment.song?.duration)}`));
       }
+
+      // Clicking any row immediately plays that segment (as-aired listening)
+      row.onclick = () => playSegment(idx);
+
       row.append(
+        timecode,
         el("span", { class: `radio-rundown-type ${segment.type}` }, segment.type === "talk" ? "VOICE" : "SONG"),
         main,
-        el("em", {}, fmtDuration(segment.duration || segment.song?.duration || estimateSpeechDuration(segment.text))),
+        el("em", {}, fmtDuration(segDur)),
         play,
       );
       hostOut.append(row);
+      cumulativeSeconds += segDur;
     });
   }
 
@@ -1016,7 +1048,6 @@ export async function renderRadio() {
   }, { signal: events.signal });
   introBtn.onclick = async () => addCopy(hostOut, "Intro", introCopy(await ensureFullSong(), p, context));
   weatherBtn.onclick = async () => addCopy(hostOut, "Weather", weatherCopy(await ensureFullSong(), context));
-  sponsorBtn.onclick = async () => addCopy(hostOut, "Dream Sponsor", sponsorCopy(await ensureFullSong(), p));
 
   await Promise.all([loadContext(), loadSongs()]);
   if (songs.length) {
@@ -1066,13 +1097,6 @@ function weatherCopy(song, context) {
   const wx = context.weather;
   if (!wx) return `The weather desk is fuzzy, which honestly fits "${song.title}".`;
   return `Weather check: ${context.place} is sitting in ${wx.summary}, about ${weatherTemp(wx)}. That gives "${song.title}" a little extra atmosphere before the first hook even lands.`;
-}
-
-function sponsorCopy(song, p) {
-  if (!song) return "Pick a song first.";
-  const brands = p.brands.split(",").map((b) => b.trim()).filter(Boolean);
-  const brand = brands[(song.id || 0) % Math.max(1, brands.length)] || "a tiny record shop with perfect lighting";
-  return `Dream sponsor for "${song.title}": ${brand}. Not an actual endorsement, more like the brand that would understand the bassline and bring the right snacks. Also accepting fictional support from Moonlit Cable Management, makers of emotionally supportive power strips.`;
 }
 
 function weatherTemp(weather) {
@@ -1217,9 +1241,7 @@ function buildShowSegments(picks, context, p) {
   const todayBits = dailyBriefingBits(context, p);
   const agenda = summarizeNote(p.dailyAgenda, "No calendar notes are connected yet, so the calendar desk is keeping it light.");
   const bookmarks = summarizeNote(p.bookmarkNotes, "No bookmark notes are connected yet, but the station is ready to turn saved links into song cues.");
-  const sponsorTaste = p.brands.split(",").map((b) => b.trim()).filter(Boolean);
-  const sponsor = sponsorTaste[hashString(`${context.date}|${p.mood}`) % Math.max(1, sponsorTaste.length)] || "a perfect little record shop";
-  const segments = [{
+  const rawSegments = [{
     type: "talk",
     title: "Cold Open",
     text: p.showFormat === "morning"
@@ -1227,49 +1249,54 @@ function buildShowSegments(picks, context, p) {
       : `You're tuned to myspot. It's ${day} in ${context.place}, the weather is ${wx}, and today's show is built from the library with ${p.mood} energy. First up, a track that feels like the station found a secret side street.`,
   }];
   if (p.showFormat === "morning") {
-    segments.push({
+    rawSegments.push({
       type: "talk",
       title: "Morning Briefing",
       text: `Daily update: ${todayBits.join(" ")} Calendar check: ${agenda} Bookmark desk: ${bookmarks}`,
     });
   }
   picks.forEach((song, idx) => {
-    segments.push({ type: "song", title: song.title || "Untitled", song });
+    rawSegments.push({ type: "song", title: song.title || "Untitled", song });
     if (idx === 0) {
-      segments.push({
+      rawSegments.push({
         type: "talk",
         title: "Back Announce",
         text: `That was ${song.title}. The detail I like is how it leaves room around the hook, like the mix knows the silence is part of the rhythm. ${p.showFormat === "morning" ? "Coming up, we keep the morning update moving without making it feel like homework." : "Coming up, we keep the signal moving."}`,
       });
-    } else if (idx === 1) {
-      segments.push({
-        type: "talk",
-        title: "Dream Sponsor",
-        text: `Today's imaginary sponsor is ${sponsor}. Not an ad, just the kind of name that would understand this mood and bring the right snacks to the booth.`,
-      });
     } else if (p.showFormat === "morning" && idx > 0 && idx % 8 === 0) {
-      segments.push({
+      rawSegments.push({
         type: "talk",
         title: "Morning Check-In",
         text: `Quick check-in from the morning desk: ${todayBits[idx % todayBits.length]} Calendar color for this hour: ${agenda} The next set leans into songs that feel useful while the day is still deciding what it wants.`,
       });
-    } else if (idx < picks.length - 1) {
-      segments.push({
+    } else if (idx < picks.length - 1 && idx % 5 === 0) {
+      rawSegments.push({
         type: "talk",
         title: "Station ID",
         text: `This is myspot radio, still live enough to feel alive and recorded enough that you can rewind the good part.`,
       });
     }
   });
-  segments.push({
+  rawSegments.push({
     type: "talk",
     title: "Signoff",
     text: `That's the show tape for now. You can jump back, scrub around, or hit live to return to the current edge of the station.`,
   });
-  return segments.map((segment) => ({
-    ...segment,
-    duration: segment.type === "talk" ? estimateSpeechDuration(segment.text) : segment.song?.duration,
-  }));
+
+  let elapsed = 0;
+  return rawSegments.map((segment) => {
+    const dur = segment.type === "talk" ? estimateSpeechDuration(segment.text) : (segment.song?.duration || 180);
+    const air_time = offsetClock(p.airTime || "06:00", Math.round(elapsed / 60));
+    const start_seconds = elapsed;
+    elapsed += dur;
+    return {
+      ...segment,
+      duration: dur,
+      air_time,
+      start_seconds,
+      end_seconds: elapsed,
+    };
+  });
 }
 
 function estimateSpeechDuration(text = "") {

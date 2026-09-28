@@ -164,3 +164,33 @@ def test_vancouver_weather_and_12h_time():
     assert "Vancouver, Canada" in wx_checkpoint["text"]
 
 
+def test_no_sponsors_and_air_timecodes():
+    from backend.radio import _build_daypart_segments, DAYPARTS
+    d = date(2026, 9, 27)
+    dummy_songs = [
+        {"id": i, "title": f"Deep Cut {i}", "duration": 180, "account": "main"}
+        for i in range(1, 20)
+    ]
+    segs = _build_daypart_segments(dummy_songs, d, "afternoon", place="Vancouver, Canada", air_time="14:00")
+    
+    # 1. Verify no sponsor segments exist
+    for s in segs:
+        assert s.get("title") != "Dream Sponsor"
+        if s.get("type") == "talk":
+            assert "sponsor" not in s.get("text", "").lower()
+
+    # 2. Verify all intro tags across all dayparts are sponsor-free
+    for dp in DAYPARTS.values():
+        assert "sponsor" not in dp.get("intro_tag", "").lower()
+
+    # 3. Verify every segment has air_time, start_seconds, end_seconds, air_iso
+    for s in segs:
+        assert "air_time" in s
+        assert "start_seconds" in s
+        assert "end_seconds" in s
+        assert "air_iso" in s
+        assert "AM" in s["air_time"] or "PM" in s["air_time"]
+        assert s["end_seconds"] > s["start_seconds"]
+
+
+
