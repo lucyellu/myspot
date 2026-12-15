@@ -46,6 +46,10 @@ python -m tests.test_smoke
 # Expected: PASSED: 37, FAILED: 0
 ```
 
+## Album art
+
+Covers follow whatever is currently set on Suno. suno-dl's nightly sync replaces a song's cover when it changes on Suno; myspot then copies that cover onto every copy of the song in the library (old SunoSync folders, dated snapshots), after each reindex or on `POST /api/repair-art`. To run it by hand: `python -m backend.refresh_art`. `tools/sync_oracle.py` uploads the changed files to Oracle by size.
+
 ## API keys
 
 The recommended path is to copy `.env.example` → `.env` (gitignored) and paste your keys. Resolution order: process env var → `secrets/<NAME>.txt` → `.env`. After editing, click "Reload .env" in the Generate tab or restart the server.

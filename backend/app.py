@@ -29,6 +29,7 @@ from .config import (
 from .db import init_db
 from .library import full_reindex
 from .sunometa_db import SunoMetaDB
+from .refresh_art import sync_covers
 from .ai import (
     tool_status,
     generate_image as ai_generate_image,
@@ -2576,7 +2577,8 @@ def media_cover(song_id: int):
         if not _under(row["jpg_path"], _media_roots()):
             raise HTTPException(403, "forbidden")
         resp = FileResponse(row["jpg_path"])
-        resp.headers["Cache-Control"] = "public, max-age=86400"
+        # Short cache: covers are replaced in place when they change on Suno
+        resp.headers["Cache-Control"] = "public, max-age=3600"
         return resp
 
     # 2. Fallback: If video render exists, extract/cache poster frame via ffmpeg
@@ -2669,6 +2671,14 @@ def _reindex_runner(scope: str = "all"):
     try:
         _reindex_state["last_result"] = full_reindex(
             verbose=False, scope=scope, progress=_progress)
+        if scope in ("all", "music"):
+            # Bring every copy of a song up to the cover currently set on Suno
+            try:
+                covers = sync_covers(_conn)
+            except Exception as e:  # never let cover syncing fail a reindex
+                covers = {"ok": False, "reason": f"{type(e).__name__}: {e}"}
+            if isinstance(_reindex_state.get("last_result"), dict):
+                _reindex_state["last_result"]["covers"] = covers
     finally:
         _reindex_state["running"] = False
 
@@ -2688,12 +2698,13 @@ def reindex_status():
 
 @app.post("/api/repair-art")
 def repair_art():
-    """Fix blurry album art in two passes:
-    1. For songs with suno_id: copy high-res local_art from suno_meta.db to jpg_path.
+    """Fix album art in two passes:
+    1. For songs with suno_id: copy the cover suno-dl keeps current (local_art in
+       suno_meta.db) over jpg_path whenever it differs, so changed and blurry
+       covers both get replaced (see backend/refresh_art.py).
     2. For versioned songs with no suno_id: copy base song's high-res art to their jpg_path.
     Overwrites in-place — no reindex needed.
     """
-    import sqlite3 as _sqlite3
     import shutil
     try:
         from PIL import Image as _Image
@@ -2707,43 +2718,15 @@ def repair_art():
         def _dim(p):
             return 9999  # can't check; assume ok
 
-    from .config import SUNO_META_DB
     MIN_GOOD = 512
 
-    copied_via_suno = 0
     copied_via_base = 0
     skipped = 0
 
-    # --- Pass 1: suno_id match ---
-    if SUNO_META_DB.exists():
-        sconn = _sqlite3.connect(str(SUNO_META_DB))
-        sconn.row_factory = _sqlite3.Row
-        # Build map: suno_id -> high-res local_art path
-        suno_art: dict[str, Path] = {}
-        for row in sconn.execute("SELECT id, local_art FROM songs WHERE local_art IS NOT NULL AND art_low_res=0").fetchall():
-            p = Path(row["local_art"])
-            if p.exists() and _dim(p) >= MIN_GOOD:
-                suno_art[row["id"]] = p
-        sconn.close()
-
-        blurry_with_id = _conn.execute(
-            "SELECT id, suno_id, jpg_path FROM songs WHERE suno_id IS NOT NULL AND jpg_path IS NOT NULL"
-        ).fetchall()
-        for row in blurry_with_id:
-            jp = Path(row["jpg_path"])
-            if not jp.exists():
-                continue
-            if _dim(jp) >= MIN_GOOD:
-                continue
-            src = suno_art.get(row["suno_id"])
-            if src and src != jp:
-                try:
-                    shutil.copy2(str(src), str(jp))
-                    copied_via_suno += 1
-                except Exception:
-                    skipped += 1
-            else:
-                skipped += 1
+    # --- Pass 1: suno_id match (changed or blurry covers) ---
+    covers = sync_covers(_conn)
+    copied_via_suno = covers.get("updated", 0)
+    skipped += covers.get("skipped", 0)
 
     # --- Pass 2: base_title propagation for versioned songs with no suno_id ---
     # Build map: base_title -> best high-res jpg_path among songs in myspot
